@@ -388,6 +388,105 @@ Host {account['host_alias']}
             self.logger.error(f"Error testing SSH connection for {name}: {e}")
             return False
 
+    def fix_remote(self, name: str, repo_path: str = ".", remote_name: str = "origin"):
+        """Convert repository remote from HTTPS to SSH for the specified account"""
+        account = self.accounts.get(name)
+        if not account:
+            self.console.print(f"[red]Error: Account '{name}' not found[/red]")
+            return False
+
+        repo_path = Path(repo_path)
+        if not (repo_path / ".git").exists():
+            self.console.print(f"[red]Error: Not a git repository: {repo_path}[/red]")
+            return False
+
+        try:
+            os.chdir(repo_path)
+
+            # Check if remote exists
+            check_result = subprocess.run(
+                ["git", "remote"],
+                capture_output=True,
+                text=True,
+                check=True
+            )
+            remotes = check_result.stdout.strip().split('\n')
+            
+            # Auto-select remote if not origin
+            if remote_name not in remotes:
+                if remotes and remotes[0]:
+                    # Use the first available remote
+                    remote_name = remotes[0]
+                    self.console.print(f"[yellow]'origin' not found, using remote: {remote_name}[/yellow]")
+                else:
+                    self.console.print("[red]Error: No remotes configured in this repository[/red]")
+                    self.console.print("[yellow]Add one with: git remote add origin <url>[/yellow]")
+                    return False
+
+            # Get current remote URL
+            result = subprocess.run(
+                ["git", "remote", "get-url", remote_name],
+                capture_output=True,
+                text=True,
+                check=True
+            )
+            current_url = result.stdout.strip()
+
+            # Check if already SSH
+            if current_url.startswith("git@"):
+                self.console.print(f"[yellow]Remote is already using SSH: {current_url}[/yellow]")
+                
+                # Check if it's using the correct host alias
+                if account['host_alias'] in current_url:
+                    self.console.print("[green]✓ Already configured correctly[/green]")
+                    if "github.com:" in current_url or "github.com-" in current_url:
+                        parts = current_url.split(":")[-1]
+                        new_url = f"git@{account['host_alias']}:{parts}"
+                        subprocess.run(
+                            ["git", "remote", "set-url", remote_name, new_url],
+                            check=True,
+                            capture_output=True
+                        )
+                        self.console.print(f"[green]✓ Updated SSH remote to use account: {name}[/green]")
+                        self.console.print(f"  Remote: {remote_name}")
+                        self.console.print(f"  Old: {current_url}")
+                        self.console.print(f"  New: {new_url}")
+                        return True
+            
+            # Convert HTTPS to SSH
+            if current_url.startswith("https://github.com/"):
+                parts = current_url.replace("https://github.com/", "").replace(".git", "")
+                new_url = f"git@{account['host_alias']}:{parts}.git"
+                
+                subprocess.run(
+                    ["git", "remote", "set-url", remote_name, new_url],
+                    check=True,
+                    capture_output=True
+                )
+                
+                # Also update git config for this repo
+                self.switch_account(name, repo_path)
+                
+                self.console.print(f"[green]✓ Converted remote to SSH with account: {name}[/green]")
+                self.console.print(f"  Remote: {remote_name}")
+                self.console.print(f"  Old: {current_url}")
+                self.console.print(f"  New: {new_url}")
+                self.logger.info(f"Converted remote to SSH for account {name}")
+                return True
+            else:
+                self.console.print(f"[yellow]Unsupported remote URL format: {current_url}[/yellow]")
+                return False
+
+        except subprocess.CalledProcessError as e:
+            self.logger.error(f"Error fixing remote: {e}")
+            stderr_msg = e.stderr.decode() if isinstance(e.stderr, bytes) else (e.stderr if e.stderr else str(e))
+            self.console.print(f"[red]Error: {stderr_msg}[/red]")
+            return False
+        except Exception as e:
+            self.logger.error(f"Error fixing remote: {e}")
+            self.console.print(f"[red]Error: {e}[/red]")
+            return False
+
 
 def main():
     parser = argparse.ArgumentParser(
@@ -430,6 +529,12 @@ def main():
     remove_parser = subparsers.add_parser("remove", help="Remove an account")
     remove_parser.add_argument("name", help="Account name to remove")
 
+    # Fix remote
+    fix_parser = subparsers.add_parser("fix-remote", help="Convert HTTPS remote to SSH for an account")
+    fix_parser.add_argument("name", help="Account name to use")
+    fix_parser.add_argument("--path", default=".", help="Repository path")
+    fix_parser.add_argument("--remote", default="origin", help="Remote name (default: origin)")
+
     args = parser.parse_args()
 
     manager = GitHubAccountManager()
@@ -448,6 +553,8 @@ def main():
         manager.test_connection(args.name)
     elif args.command == "remove":
         manager.remove_account(args.name)
+    elif args.command == "fix-remote":
+        manager.fix_remote(args.name, args.path, args.remote)
     else:
         # Print colored help
         console = Console()
@@ -455,13 +562,14 @@ def main():
 [bold cyan]GitHub Account Switcher[/bold cyan] - Manage multiple GitHub accounts
 
 [bold yellow]Commands:[/bold yellow]
-  add      Add a new GitHub account
-  list     List all configured accounts
-  switch   Switch to a different account
-  clone    Clone a repository with specific account
-  current  Show current account in repository
-  test     Test SSH connection
-  remove   Remove an account
+  add        Add a new GitHub account
+  list       List all configured accounts
+  switch     Switch to a different account
+  clone      Clone a repository with specific account
+  current    Show current account in repository
+  test       Test SSH connection
+  fix-remote Convert HTTPS remote to SSH
+  remove     Remove an account
 
 [bold green]Examples:[/bold green]
   [dim]# Add a new account[/dim]
@@ -475,6 +583,9 @@ def main():
 
   [dim]# Clone a repo with specific account[/dim]
   [blue]gitsw clone work https://github.com/company/repo.git[/blue]
+
+  [dim]# Fix HTTPS remote (convert to SSH)[/dim]
+  [blue]gitsw fix-remote work[/blue]
 
   [dim]# Check current account[/dim]
   [blue]gitsw current[/blue]
