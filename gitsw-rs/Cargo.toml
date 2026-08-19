@@ -1,0 +1,26 @@
+[package]
+name = "gitsw"
+version = "0.1.0"
+edition = "2021"
+description = "GitHub Account Switcher - fast native CLI to manage multiple GitHub accounts (SSH keys + git config)"
+
+[[bin]]
+name = "gitsw"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+colored = "2"
+dirs = "5"
+comfy-table = "7"
+indicatif = "0.17"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
